@@ -251,6 +251,7 @@ The table below describes all the options.
 | statement_poll_interval	              | Interval in seconds between polls for statement completion. Must be >= 1. Default `1.0`.        |no|
 | boto_retry_mode	                      | The botocore retry mode used by the adapter's AWS clients and by the boto3 clients created inside the Glue session. One of `legacy`, `standard` or `adaptive`. Default `adaptive`, which adds client-side throttling and is the most resilient to `ThrottlingException`. |no|
 | boto_retry_max_attempts	              | The maximum number of attempts botocore makes per AWS API call. Must be greater than 0. Default `10`. Increase this if you still see `ThrottlingException` / `Rate exceeded` errors on Glue APIs. |no|
+| skip_use_schema	                      | Skip the `use <schema>` statement run at session init. Default `false`. Set to `true` when the profile-level `schema` is a placeholder (resolved per-model at runtime) and all model SQL is fully catalog-qualified — this avoids a `SCHEMA_NOT_FOUND` error on every session init. `schema` is still required (the placeholder value), it is just not applied via `use`. Only safe when no unqualified table references rely on the session's default database. |no|
 | packages	                      | Python packages to install in the session (sets `--additional-python-modules`). A list or a comma-separated string. Ex: `pandas==2.2.0,scikit-learn`. Can also be set per Python model with `dbt.config(packages=[...])`. | no        |
 | packages_strategy	                      | How `packages` combines with `--additional-python-modules` from `default_arguments`. `merge` (default): both lists are used, and if the same package is in both, the version from `packages` wins. `override`: `packages` replaces the list from `default_arguments`. Can also be set per Python model with `dbt.config(packages_strategy=...)`. | no        |
 
@@ -589,7 +590,15 @@ insert into table analytics.spark_incremental
 
 ### The `insert_overwrite` strategy
 
-This strategy is most effective when specified alongside a `partition_by` clause in your model config. dbt will run an [atomic `insert overwrite` statement](https://spark.apache.org/docs/latest/sql-ref-syntax-dml-insert-overwrite-table.html) that dynamically replaces all partitions included in your query. Be sure to re-select _all_ of the relevant data for a partition when using this incremental strategy.
+This strategy is most effective when specified alongside a `partition_by` clause in your model config. dbt will run an [atomic `insert overwrite` statement](https://spark.apache.org/docs/latest/sql-ref-syntax-dml-insert-overwrite-table.html) that dynamically replaces all partitions included in your query — **provided you have configured Spark's dynamic partition overwrite mode first** (see the warning below). Be sure to re-select _all_ of the relevant data for a partition when using this incremental strategy.
+
+> **Required Spark config:** By default, Spark runs this `insert overwrite` statement in *static* partition overwrite mode, which deletes **every** partition not present in the current run's result — not just the ones you intend to update, and with no error raised. To get the dynamic, per-partition behavior described above, you must add the following to your profile's `conf`:
+>
+> ```yaml
+> conf: "<your other conf settings> --conf spark.sql.sources.partitionOverwriteMode=dynamic"
+> ```
+>
+> This applies to all file formats that use `insert_overwrite` (`parquet`, `iceberg`, `s3tables`, `delta`). See [issue #711](https://github.com/aws-samples/dbt-glue/issues/711) for details.
 
 If no `partition_by` is specified, then the `insert_overwrite` strategy will atomically replace all contents of the table, overriding all existing data with only the new records. The column schema of the table remains the same, however. This can be desirable in some limited circumstances, since it minimizes downtime while the table contents are overwritten. The operation is comparable to running `truncate` + `insert` on other databases. For atomic replacement of Delta-formatted tables, use the `table` materialization (which runs `create or replace`) instead.
 
