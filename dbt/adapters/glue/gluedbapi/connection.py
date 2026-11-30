@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from dbt import exceptions as dbterrors
+import re
 import boto3
 from botocore.config import Config
 from botocore.exceptions import WaiterError
@@ -15,6 +15,7 @@ from dbt.adapters.exceptions.connection import FailedToConnectError
 from dbt_common.exceptions import ExecutableError
 
 logger = AdapterLogger("Glue")
+
 
 class GlueSessionState:
     READY = "READY"
@@ -43,7 +44,6 @@ class GlueConnection:
         for key in self.credentials._connection_keys():
             self._create_session_config[key] = getattr(self.credentials, key)
 
-
     def _build_session_id(
         self,
     ) -> str:
@@ -53,22 +53,27 @@ class GlueConnection:
         If `enable_session_per_model` is enabled, scope for session reuse (by same model, by other models, across dbt runs) is limited.
         """
         # ID can be max 255 bytes long
-        iam_role_name = self._create_session_config["role_arn"].partition('/')[2] or self._create_session_config["role_arn"]
+        iam_role_name = (
+            self._create_session_config["role_arn"].partition("/")[2]
+            or self._create_session_config["role_arn"]
+        )
         iam_role_name = iam_role_name[:150]
 
         # Base id
         if self.credentials.glue_session_id:
             id = self.credentials.glue_session_id
         else:
-            id = 'dbt-glue'
+            id = "dbt-glue"
 
         if self._session_id_suffix:
             # Glue Session Names must not have periods, so replace with underscores
-            sanitized_suffix = self._session_id_suffix.replace('.', '_')
-            id = f'{id}__{sanitized_suffix}'
+            sanitized_suffix = self._session_id_suffix.replace(".", "_")
+            id = f"{id}__{sanitized_suffix}"
 
-        if not self._session_id_suffix and (self.credentials.enable_session_per_model or not self.credentials.glue_session_reuse):
-            id = f'{id}__{iam_role_name}__{uuid.uuid4()}'
+        if not self._session_id_suffix and (
+            self.credentials.enable_session_per_model or not self.credentials.glue_session_reuse
+        ):
+            id = f"{id}__{iam_role_name}__{uuid.uuid4()}"
 
         return id
 
@@ -83,22 +88,22 @@ class GlueConnection:
 
         if not self.session_id:
             # _session not found, build a session id and inject via a placeholder _session for state checking
-            self._session = {
-                "Session": {"Id": self._build_session_id()}
-            }
-        logger.debug(f'Using session id {self.session_id} to connect')
+            self._session = {"Session": {"Id": self._build_session_id()}}
+        logger.debug(f"Using session id {self.session_id} to connect")
 
         try:
             _current_state = self.state
-            logger.debug(f'Current session state is {_current_state}')
+            logger.debug(f"Current session state is {_current_state}")
             # if current state is READY, nothing else to do
 
             if _current_state is None:
                 # No session exists, create
-                logger.debug(f'No session exists with id {self.session_id}, creating a new one')
+                logger.debug(f"No session exists with id {self.session_id}, creating a new one")
                 self._create_session(session_id=self.session_id)
 
-                logger.debug(f'Session creation initiated for {self.session_id}, waiting it to be READY, currently in state {self.state}')
+                logger.debug(
+                    f"Session creation initiated for {self.session_id}, waiting it to be READY, currently in state {self.state}"
+                )
                 self._session_waiter.wait(Id=self.session_id)
 
             elif _current_state in [
@@ -108,16 +113,24 @@ class GlueConnection:
                 # Another action already in progress wait for success or failure
                 # If fails, try to re-create
                 try:
-                    logger.debug(f'Waiting for session {self.session_id} to be READY, currently in state {self.state}')
+                    logger.debug(
+                        f"Waiting for session {self.session_id} to be READY, currently in state {self.state}"
+                    )
                     self._session_waiter.wait(Id=self.session_id)
                 except WaiterError as we:
                     if "Max attempts exceeded" in str(we):
-                        raise TimeoutError(f"GlueSession took more than {self.credentials.session_provisioning_timeout_in_seconds} seconds to be ready")
+                        raise TimeoutError(
+                            f"GlueSession took more than {self.credentials.session_provisioning_timeout_in_seconds} seconds to be ready"
+                        )
                     else:
-                        logger.debug(f"Session for {self.session_id} not usable, currently is in {self.state} state. Attempting to re-create...")
+                        logger.debug(
+                            f"Session for {self.session_id} not usable, currently is in {self.state} state. Attempting to re-create..."
+                        )
                         self._recreate_session(session_id=self.session_id)
 
-                        logger.debug(f'Session recreation initiated for {self.session_id}, waiting it to be READY, currently in state {self.state}')
+                        logger.debug(
+                            f"Session recreation initiated for {self.session_id}, waiting it to be READY, currently in state {self.state}"
+                        )
                         self._session_waiter.wait(Id=self.session_id)
 
             elif _current_state in [
@@ -128,7 +141,9 @@ class GlueConnection:
                 # Delete stale session and re-create
                 self._recreate_session(session_id=self.session_id)
 
-                logger.debug(f'Session recreation initiated for {self.session_id}, waiting it to be READY, currently in {self.state} state')
+                logger.debug(
+                    f"Session recreation initiated for {self.session_id}, waiting it to be READY, currently in {self.state} state"
+                )
                 self._session_waiter.wait(Id=self.session_id)
 
             # At this point, session should be in READY state
@@ -138,11 +153,11 @@ class GlueConnection:
 
         except WaiterError as we:
             # If it comes here, creation failed, do not re-try (loop)
-            logger.exception(f'Connect failed to setup a session for {self.session_id}')
+            logger.exception(f"Connect failed to setup a session for {self.session_id}")
             raise FailedToConnectError(str(we))
         except Exception as e:
             # If it comes here, creation failed, do not re-try (loop)
-            logger.exception(f'Error during connect for session {self.session_id}')
+            logger.exception(f"Error during connect for session {self.session_id}")
             raise FailedToConnectError(str(e))
 
     def _create_session(
@@ -152,53 +167,64 @@ class GlueConnection:
         """Inititates the creation of a new Glue session from configuration."""
         logger.debug("GlueConnection _create_session called")
 
-        args = {
-            "--enable-glue-datacatalog": "true"
-        }
+        args = {"--enable-glue-datacatalog": "true"}
 
-        if (self._create_session_config["default_arguments"] is not None):
-            args.update(self._string_to_dict(self._create_session_config["default_arguments"].replace(' ', '')))
+        if self._create_session_config["default_arguments"] is not None:
+            args.update(
+                self._parse_default_arguments(
+                    self._create_session_config["default_arguments"].replace(" ", "")
+                )
+            )
 
-        if (self._create_session_config["extra_jars"] is not None):
+        if self._create_session_config["extra_jars"] is not None:
             args["--extra-jars"] = f"{self._create_session_config['extra_jars']}"
 
-        if (self._create_session_config["conf"] is not None):
+        if self._create_session_config["conf"] is not None:
             args["--conf"] = f"{self._create_session_config['conf']}"
 
-        if (self._create_session_config["extra_py_files"] is not None):
+        if self._create_session_config["extra_py_files"] is not None:
             args["--extra-py-files"] = f"{self._create_session_config['extra_py_files']}"
+
+        modules = self._resolve_python_modules(
+            args.get("--additional-python-modules"),
+            self._create_session_config["packages"],
+            self._create_session_config["packages_strategy"],
+        )
+        if modules:
+            args["--additional-python-modules"] = modules
 
         additional_args = {}
         additional_args["NumberOfWorkers"] = self._create_session_config["workers"]
         additional_args["WorkerType"] = self._create_session_config["worker_type"]
         additional_args["IdleTimeout"] = self._create_session_config["idle_timeout"]
         additional_args["Timeout"] = self._create_session_config["query_timeout_in_minutes"]
-        additional_args["RequestOrigin"] = 'dbt-glue'
+        additional_args["RequestOrigin"] = "dbt-glue"
 
-        if (self._create_session_config['glue_version'] is not None):
+        if self._create_session_config["glue_version"] is not None:
             additional_args["GlueVersion"] = f"{self._create_session_config['glue_version']}"
 
-        if (self._create_session_config['security_configuration'] is not None):
-            additional_args["SecurityConfiguration"] = f"{self._create_session_config['security_configuration']}"
+        if self._create_session_config["security_configuration"] is not None:
+            additional_args[
+                "SecurityConfiguration"
+            ] = f"{self._create_session_config['security_configuration']}"
 
-        if (self._create_session_config["connections"] is not None):
-            additional_args["Connections"] = {"Connections": list(set(self._create_session_config["connections"].split(',')))}
+        if self._create_session_config["connections"] is not None:
+            additional_args["Connections"] = {
+                "Connections": list(set(self._create_session_config["connections"].split(",")))
+            }
 
-        if (self._create_session_config["tags"] is not None):
-            additional_args["Tags"] = self._string_to_dict(self._create_session_config["tags"])
+        if self._create_session_config["tags"] is not None:
+            additional_args["Tags"] = self._parse_tags(self._create_session_config["tags"])
 
-        if (self.credentials.datalake_formats is not None):
+        if self.credentials.datalake_formats is not None:
             args["--datalake-formats"] = f"{self.credentials.datalake_formats}"
 
         self._session = self.client.create_session(
             Id=session_id,
             Role=self._create_session_config["role_arn"],
             DefaultArguments=args,
-            Command={
-                "Name": "glueetl",
-                "PythonVersion": "3"
-            },
-            **additional_args
+            Command={"Name": "glueetl", "PythonVersion": "3"},
+            **additional_args,
         )
 
         return
@@ -210,7 +236,7 @@ class GlueConnection:
         """Deletes any existing session with session_id and creates a new one."""
         logger.debug("GlueConnection _recreate_session called")
         self.delete_session(session_id=session_id)
-        logger.debug(f'Deleted session with id {session_id}')
+        logger.debug(f"Deleted session with id {session_id}")
 
         self._create_session(session_id=session_id)
 
@@ -246,13 +272,13 @@ class GlueConnection:
             logger.debug(f"Executing statement (SQLPROXY): {statement}")
             statement.execute()
         except Exception as e:
-            logger.error(f"Error in GlueCursor (session_id={self.session_id}, SQLPROXY) execute: {e}")
+            logger.error(
+                f"Error in GlueCursor (session_id={self.session_id}, SQLPROXY) execute: {e}"
+            )
             raise ExecutableError(str(e))
 
         if not self.credentials.schema:
-            raise ValueError(
-                "'schema' is required in profiles.yml but was not provided"
-            )
+            raise ValueError("'schema' is required in profiles.yml but was not provided")
 
         if self.credentials.skip_use_schema:
             logger.debug(
@@ -271,7 +297,9 @@ class GlueConnection:
             logger.debug(f"Executing statement (use database) : {statement}")
             statement.execute()
         except Exception as e:
-            logger.error(f"Error in GlueCursor (session_id={self.session_id}, SQLPROXY) execute: {e}")
+            logger.error(
+                f"Error in GlueCursor (session_id={self.session_id}, SQLPROXY) execute: {e}"
+            )
             raise ExecutableError(str(e))
 
     @property
@@ -295,16 +323,18 @@ class GlueConnection:
             # reference on why lock is required - https://stackoverflow.com/a/61943955/6034432
             with self._boto3_client_lock:
                 session = boto3.session.Session()
-                self._client = session.client("glue", region_name=self.credentials.region, config=config)
-                self._session_waiter = get_session_waiter(client=self._client, timeout=self.credentials.session_provisioning_timeout_in_seconds)
+                self._client = session.client(
+                    "glue", region_name=self.credentials.region, config=config
+                )
+                self._session_waiter = get_session_waiter(
+                    client=self._client,
+                    timeout=self.credentials.session_provisioning_timeout_in_seconds,
+                )
         return self._client
 
     def cancel_statement(self, statement_id):
         logger.debug("GlueConnection cancel_statement called")
-        self.client.cancel_statement(
-            SessionId=self.session_id,
-            Id=statement_id
-        )
+        self.client.cancel_statement(SessionId=self.session_id, Id=statement_id)
 
     def cancel(self):
         logger.debug("GlueConnection cancel called")
@@ -315,12 +345,12 @@ class GlueConnection:
 
     def delete_session(self, session_id):
         try:
-            request_origin = 'dbt-glue-'+self.credentials.role_arn.partition('/')[2] or self.credentials.role_arn
-            request_origin = request_origin.replace('/', '')
-            self.client.delete_session(
-                Id=session_id,
-                RequestOrigin=request_origin
+            request_origin = (
+                "dbt-glue-" + self.credentials.role_arn.partition("/")[2]
+                or self.credentials.role_arn
             )
+            request_origin = request_origin.replace("/", "")
+            self.client.delete_session(Id=session_id, RequestOrigin=request_origin)
         except Exception as e:
             logger.debug(f"delete session {session_id} error")
             raise e
@@ -358,7 +388,9 @@ class GlueConnection:
             logger.debug("session is not set to close_session")
             return
         if self.credentials.glue_session_reuse:
-            logger.debug(f"reuse session, do not stop_session for {self.session_id} in {self.state} state")
+            logger.debug(
+                f"reuse session, do not stop_session for {self.session_id} in {self.state} state"
+            )
             return
         try:
             self._session_waiter.wait(Id=self.session_id)
@@ -405,11 +437,75 @@ class GlueConnection:
             logger.debug(f"set session ready error")
             raise e
 
-    def _string_to_dict(self, value_to_convert):
-        value_in_dictionary = {}
-        for i in value_to_convert.split(","):
-            value_in_dictionary[i.split("=")[0].strip('\'').replace("\"", "")] = i.split("=")[1].strip('"\'')
-        return value_in_dictionary
+    @staticmethod
+    def _package_name(requirement: str) -> str:
+        """`pandas==2.2.0` -> `pandas`, `Scikit_Learn>=1.0` -> `scikit-learn` (PEP 503)."""
+        name = re.split(r"[<>=!~;@\[\s]", requirement, maxsplit=1)[0]
+        return re.sub(r"[-_.]+", "-", name).lower()
+
+    @classmethod
+    def _resolve_python_modules(cls, from_default_arguments, packages, strategy):
+        """Combine `--additional-python-modules` from default_arguments with `packages`.
+
+        merge:    union of both; when the same package appears in both, the entry
+                  from `packages` wins (so a model can pin a different version).
+        override: `packages` replaces default_arguments entirely, if set.
+        Returns None when there is nothing to install.
+        """
+
+        def clean(items):
+            return [i.strip() for i in items if i and i.strip()]
+
+        base = clean((from_default_arguments or "").split(","))
+        extra = clean(packages or [])
+
+        if not extra:
+            result = base
+        elif strategy == "override":
+            result = extra
+        else:
+            overridden = {cls._package_name(p) for p in extra}
+            result = [p for p in base if cls._package_name(p) not in overridden] + extra
+
+        # drop exact duplicates, keep order
+        result = list(dict.fromkeys(result))
+        return ",".join(result) or None
+
+    @staticmethod
+    def _strip_quotes(value: str) -> str:
+        return value.strip().strip("\"'")
+
+    def _parse_tags(self, value_to_convert: str) -> dict:
+        """Parse session tags in the documented `Key1=Value1,Key2=Value2` format."""
+        tags = {}
+        for pair in value_to_convert.split(","):
+            if not pair.strip():
+                continue
+            key, sep, value = pair.partition("=")
+            if not sep:
+                raise ValueError(f"Invalid tag '{pair.strip()}', expected Key=Value")
+            tags[self._strip_quotes(key)] = self._strip_quotes(value)
+        return tags
+
+    def _parse_default_arguments(self, value_to_convert: str) -> dict:
+        """Parse Glue job arguments: `--key=value,--other:value`.
+
+        Each argument starts with `--`, so arguments are only split on commas
+        followed by `--`. That keeps commas inside values intact
+        (`--additional-python-modules=numpy,pandas`). The separator between key
+        and value is the first `=` or `:`, so values may contain either
+        (`--spark-event-logs-path=s3://bucket/path`, `--conf=spark.a=b`).
+        """
+        arguments = {}
+        for part in re.split(r",\s*(?=['\"]?--)", value_to_convert.strip().rstrip(",")):
+            part = self._strip_quotes(part)
+            if not part:
+                continue
+            match = re.match(r"(--[^=:]+)[=:](.*)", part, re.DOTALL)
+            if not match:
+                raise ValueError(f"Invalid default argument '{part}', expected --key=value")
+            arguments[self._strip_quotes(match.group(1))] = self._strip_quotes(match.group(2))
+        return arguments
 
 
 # Injected into SQLPROXY_TEMPLATE. Separate so it can be rendered and tested on its own.

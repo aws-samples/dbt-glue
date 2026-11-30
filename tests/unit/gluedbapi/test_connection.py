@@ -1,10 +1,12 @@
 import unittest
 from unittest import mock
 
+import boto3
+from moto import mock_aws
+
 from dbt.adapters.glue.credentials import GlueCredentials
 from dbt.adapters.glue.gluedbapi.connection import GlueConnection
-from moto import mock_aws
-import boto3
+
 
 class TestGlueConnection(unittest.TestCase):
     @mock_aws
@@ -36,6 +38,174 @@ class TestGlueConnection(unittest.TestCase):
         retries = kwargs["config"].retries
         assert retries["max_attempts"] == 4
         assert retries["mode"] == "standard"
+
+    @mock.patch("dbt.adapters.glue.gluedbapi.connection.get_session_waiter")
+    @mock.patch("dbt.adapters.glue.gluedbapi.connection.boto3")
+    def test_create_session_with_packages(self, mock_boto3, mock_waiter) -> None:
+        mock_waiter.return_value = mock.Mock()
+        mock_session = mock_boto3.session.Session.return_value
+        mock_client = mock_session.client.return_value
+
+        credentials = GlueCredentials(
+            role_arn="arn:aws:iam::123456789012:role/GlueRole",
+            region="us-east-1",
+            workers=2,
+            worker_type="G.1X",
+            schema="test_schema",
+            packages=["validoopsie", "asciimatics"],
+        )
+
+        connection = GlueConnection(credentials)
+        connection._create_session("test-session-id")
+
+        mock_client.create_session.assert_called_once()
+        call_kwargs = mock_client.create_session.call_args[1]
+
+        default_args = call_kwargs["DefaultArguments"]
+        assert "--additional-python-modules" in default_args
+        assert default_args["--additional-python-modules"] == "validoopsie,asciimatics"
+
+    @mock.patch("dbt.adapters.glue.gluedbapi.connection.get_session_waiter")
+    @mock.patch("dbt.adapters.glue.gluedbapi.connection.boto3")
+    def test_create_session_without_packages(self, mock_boto3, mock_waiter) -> None:
+        mock_waiter.return_value = mock.Mock()
+        mock_session = mock_boto3.session.Session.return_value
+        mock_client = mock_session.client.return_value
+
+        credentials = GlueCredentials(
+            role_arn="arn:aws:iam::123456789012:role/GlueRole",
+            region="us-east-1",
+            workers=2,
+            worker_type="G.1X",
+            schema="test_schema",
+        )
+
+        connection = GlueConnection(credentials)
+        connection._create_session("test-session-id")
+
+        call_kwargs = mock_client.create_session.call_args[1]
+        default_args = call_kwargs["DefaultArguments"]
+        assert "--additional-python-modules" not in default_args
+
+    @mock.patch("dbt.adapters.glue.gluedbapi.connection.get_session_waiter")
+    @mock.patch("dbt.adapters.glue.gluedbapi.connection.boto3")
+    def test_create_session_with_default_arguments_dict_and_list_values(
+        self, mock_boto3, mock_waiter
+    ) -> None:
+        """Test that default_arguments as a dict with list values joins them into comma-separated strings."""
+        mock_waiter.return_value = mock.Mock()
+        mock_session = mock_boto3.session.Session.return_value
+        mock_client = mock_session.client.return_value
+
+        credentials = GlueCredentials(
+            role_arn="arn:aws:iam::123456789012:role/GlueRole",
+            region="us-east-1",
+            workers=2,
+            worker_type="G.1X",
+            schema="test_schema",
+            default_arguments="--enable-metrics: true, --additional-python-modules:numpy,pandas,scikit-learn",
+        )
+
+        connection = GlueConnection(credentials)
+        connection._create_session("test-session-id")
+
+        mock_client.create_session.assert_called_once()
+        call_kwargs = mock_client.create_session.call_args[1]
+        default_args = call_kwargs["DefaultArguments"]
+
+        assert default_args["--enable-metrics"] == "true"
+        assert "--additional-python-modules" in default_args
+        assert default_args["--additional-python-modules"] == "numpy,pandas,scikit-learn"
+
+    def _create_session_kwargs(self, **credential_overrides):
+        with mock.patch("dbt.adapters.glue.gluedbapi.connection.get_session_waiter"), mock.patch(
+            "dbt.adapters.glue.gluedbapi.connection.boto3"
+        ) as mock_boto3:
+            credentials = GlueCredentials(
+                role_arn="arn:aws:iam::123456789012:role/GlueRole",
+                region="us-east-1",
+                workers=2,
+                worker_type="G.1X",
+                schema="test_schema",
+                **credential_overrides,
+            )
+            GlueConnection(credentials)._create_session("test-session-id")
+            return mock_boto3.session.Session.return_value.client.return_value.create_session.call_args[
+                1
+            ]
+
+    def test_default_arguments_readme_equals_format(self) -> None:
+        kwargs = self._create_session_kwargs(
+            default_arguments="--enable-metrics=true, --enable-continuous-cloudwatch-log=true, "
+            "--spark-event-logs-path=s3://bucket-to-write-sparkui-logs/dbt/"
+        )
+        args = kwargs["DefaultArguments"]
+        assert args["--enable-metrics"] == "true"
+        assert args["--enable-continuous-cloudwatch-log"] == "true"
+        assert args["--spark-event-logs-path"] == "s3://bucket-to-write-sparkui-logs/dbt/"
+
+    def test_default_arguments_value_containing_equals_and_commas(self) -> None:
+        kwargs = self._create_session_kwargs(
+            default_arguments="--conf=spark.sql.shuffle.partitions=10,--additional-python-modules=numpy,pandas,"
+        )
+        args = kwargs["DefaultArguments"]
+        assert args["--conf"] == "spark.sql.shuffle.partitions=10"
+        assert args["--additional-python-modules"] == "numpy,pandas"
+
+    def test_tags_readme_format(self) -> None:
+        kwargs = self._create_session_kwargs(tags="KeyName1=Value1,KeyName2=Value2")
+        assert kwargs["Tags"] == {"KeyName1": "Value1", "KeyName2": "Value2"}
+
+    def test_invalid_tag_raises(self) -> None:
+        with self.assertRaises(ValueError):
+            GlueConnection(GlueCredentials())._parse_tags("KeyName1")
+
+    def test_empty_packages_do_not_set_additional_python_modules(self) -> None:
+        for packages in ([], [""], ["  "]):
+            kwargs = self._create_session_kwargs(packages=packages)
+            assert "--additional-python-modules" not in kwargs["DefaultArguments"], packages
+
+    def test_packages_set_additional_python_modules(self) -> None:
+        kwargs = self._create_session_kwargs(packages=["numpy", " pandas==2.2.0 "])
+        assert kwargs["DefaultArguments"]["--additional-python-modules"] == "numpy,pandas==2.2.0"
+
+    def test_packages_merge_with_default_arguments(self) -> None:
+        kwargs = self._create_session_kwargs(
+            default_arguments="--additional-python-modules=numpy,pandas==2.1.0,--enable-metrics=true",
+            packages=["pandas==2.2.0", "scikit-learn"],
+        )
+        args = kwargs["DefaultArguments"]
+        # pandas pin from `packages` replaces the one from default_arguments
+        assert args["--additional-python-modules"] == "numpy,pandas==2.2.0,scikit-learn"
+        assert args["--enable-metrics"] == "true"
+
+    def test_packages_override_default_arguments(self) -> None:
+        kwargs = self._create_session_kwargs(
+            default_arguments="--additional-python-modules=numpy,pandas==2.1.0",
+            packages=["scikit-learn"],
+            packages_strategy="override",
+        )
+        assert kwargs["DefaultArguments"]["--additional-python-modules"] == "scikit-learn"
+
+    def test_override_with_no_packages_keeps_default_arguments(self) -> None:
+        kwargs = self._create_session_kwargs(
+            default_arguments="--additional-python-modules=numpy",
+            packages=[],
+            packages_strategy="override",
+        )
+        assert kwargs["DefaultArguments"]["--additional-python-modules"] == "numpy"
+
+    def test_resolve_python_modules_normalizes_names_and_dedupes(self) -> None:
+        resolved = GlueConnection._resolve_python_modules(
+            "Scikit_Learn>=1.0,numpy,numpy", ["scikit-learn==1.5.0", "numpy"], "merge"
+        )
+        assert resolved == "scikit-learn==1.5.0,numpy"
+
+    def test_invalid_packages_strategy_rejected(self) -> None:
+        from dbt_common.exceptions import DbtRuntimeError
+
+        with self.assertRaises(DbtRuntimeError):
+            GlueCredentials(packages_strategy="replace")
 
     def test_render_sqlproxy_injects_retry_config(self) -> None:
         credentials = GlueCredentials(
@@ -89,9 +259,7 @@ class TestGlueConnection(unittest.TestCase):
         glue_client = mock.Mock()
         glue_client.get_session.return_value = {"Session": {}}
 
-        namespace = self._exec_preamble(
-            GlueCredentials(boto_retry_mode=malicious), glue_client
-        )
+        namespace = self._exec_preamble(GlueCredentials(boto_retry_mode=malicious), glue_client)
 
         namespace["Config"].assert_called_once_with(
             retries={"max_attempts": 10, "mode": malicious}
@@ -106,9 +274,7 @@ class TestGlueConnection(unittest.TestCase):
         }
         glue_client.get_security_configuration.return_value = {
             "SecurityConfiguration": {
-                "EncryptionConfiguration": {
-                    "S3Encryption": [{"S3EncryptionMode": "SSE-S3"}]
-                }
+                "EncryptionConfiguration": {"S3Encryption": [{"S3EncryptionMode": "SSE-S3"}]}
             }
         }
 
@@ -129,9 +295,7 @@ class TestGlueConnection(unittest.TestCase):
         }
         glue_client.get_security_configuration.return_value = {
             "SecurityConfiguration": {
-                "EncryptionConfiguration": {
-                    "S3Encryption": [{"S3EncryptionMode": "SSE-S3"}]
-                }
+                "EncryptionConfiguration": {"S3Encryption": [{"S3EncryptionMode": "SSE-S3"}]}
             }
         }
 

@@ -2,6 +2,11 @@
 
 - Fixed AWS Glue 5.0 Lake Formation Fine-Grained Access Control (FGAC) compatibility by replacing unsupported RDD-based result collection with the DataFrame API (#687).
 - Added a `skip_use_schema` profile option (default `false`). When set to `true`, the adapter skips the `use <schema>` statement run at session init. This is for setups where the profile-level `schema` is a placeholder resolved per-model at runtime and all model SQL is fully catalog-qualified: in that case the `use <placeholder>` statement fails with `SCHEMA_NOT_FOUND` on every session init (once per cursor, so repeatedly on reused sessions), while the session's default database is never actually consulted. Only enable it when no unqualified table reference relies on the session's current database.
+- Fixed `packages` being ignored for Python models. Packages set in `dbt.config(packages=[...])` or in the profile were read but never passed to Glue. They are now installed through the session's `--additional-python-modules` argument.
+- Added `packages_strategy` (`merge` by default, or `override`), which controls how `packages` combines with `--additional-python-modules` from `default_arguments`. With `merge`, both lists are used, and if a package is in both, the version from `packages` wins. With `override`, `packages` replaces the list from `default_arguments`. It can be set in the profile or per Python model.
+- Python models can now override Glue session settings with `dbt.config()`: `packages`, `packages_strategy`, `worker_type`, `workers`, `glue_version`, `idle_timeout`, `connections`, `conf`, `extra_py_files`, `extra_jars`, `default_arguments`, `datalake_formats`. Overrides only apply to that model and do not affect other models in the same run.
+- Fixed `default_arguments` parsing for values that contain commas or `=`, e.g. `--additional-python-modules=numpy,pandas` or `--conf=spark.sql.shuffle.partitions=10`. Both `--key=value` and `--key:value` are accepted.
+- A malformed session `tags` entry (missing `=`) now raises a clear error instead of an `IndexError`.
 
 ## v1.12.4
 
@@ -284,4 +289,3 @@
   - Added Conf param for Glue to add custom spark configuration options.
   - Updated glue.sql.sources.partitionOverwriteMode to spark.sql.sources.partitionOverwriteMode to work partition overwrite properly.
 - Override default types for STRING from TEXT to STRING
-
