@@ -12,8 +12,12 @@ from dbt.adapters.events.logging import AdapterLogger
 from dbt_common.events.contextvars import get_node_info
 from dbt_common.clients.agate_helper import table_from_data_flat
 from copy import deepcopy
+import os
 
 logger = AdapterLogger("Glue")
+
+SINGLE_SESSION_ENV = "DBT_GLUE_SINGLE_SESSION"
+SINGLE_SESSION_KEY = "single"
 
 
 class GlueSessionState:
@@ -28,6 +32,11 @@ class ReturnCode:
 class GlueConnectionManager(SQLConnectionManager):
     TYPE = "glue"
     GLUE_CONNECTIONS_BY_KEY: Dict[str, GlueConnection] = {}
+
+    @staticmethod
+    def single_session_enabled() -> bool:
+        """DBT_GLUE_SINGLE_SESSION=true routes every node to one Glue session."""
+        return os.getenv(SINGLE_SESSION_ENV, "").strip().lower() in ("1", "true", "yes")
 
     @classmethod
     def data_type_code_to_name(cls, type_code: str) -> str:
@@ -50,6 +59,18 @@ class GlueConnectionManager(SQLConnectionManager):
             connection_args = {
                 "credentials": credentials
             }
+
+            if cls.single_session_enabled():
+                # Every node shares one session sized by the profile. Model
+                # meta (group_session_id, workers, glue_session_reuse, ...)
+                # is ignored so it cannot split the run into extra sessions.
+                key = SINGLE_SESSION_KEY
+                if not cls.GLUE_CONNECTIONS_BY_KEY.get(key):
+                    logger.debug("opening the single glue connection")
+                    cls.GLUE_CONNECTIONS_BY_KEY[key] = GlueConnection(**connection_args)
+                connection.state = GlueSessionState.OPEN
+                connection.handle = cls.GLUE_CONNECTIONS_BY_KEY[key]
+                return connection
 
             node_info = get_node_info()
             node_meta = node_info.get("meta", {}) if node_info else {}
