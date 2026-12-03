@@ -254,6 +254,13 @@ class GlueConnection:
                 "'schema' is required in profiles.yml but was not provided"
             )
 
+        if self.credentials.skip_use_schema:
+            logger.debug(
+                "skip_use_schema is set; skipping 'use "
+                f"{self.credentials.schema}' statement for session {self.session_id}"
+            )
+            return
+
         statement = GlueStatement(
             client=self.client,
             session_id=self.session_id,
@@ -499,8 +506,9 @@ class SqlWrapper2:
             else:
                 return dumped_empty_result
         results = []
-        rowcount = df.count()
-        for record in df.rdd.collect():
+        collected = df.collect()
+        rowcount = len(collected)
+        for record in collected:
             d = {}
             for f in df.schema:
                 d[f.name] = record[f.name]
