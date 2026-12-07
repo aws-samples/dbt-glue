@@ -1,8 +1,11 @@
+import math
+import random
+
 from dataclasses import dataclass
 from typing import Optional, List
 from dbt.adapters.contracts.connection import Credentials
 from dbt_common.exceptions import DbtRuntimeError
-
+from waiter import wait
 
 @dataclass
 class GlueCredentials(Credentials):
@@ -42,6 +45,10 @@ class GlueCredentials(Credentials):
     custom_iceberg_catalog_namespace: Optional[str] = "glue_catalog"
     enable_spark_seed_casting: Optional[bool] = False
     statement_poll_interval: float = 1.0
+    statement_poll_jitter_ratio: float = 0.0
+    statement_poll_backoff: bool = False
+    statement_poll_max_interval: float = 30.0
+    statement_poll_backoff_factor: float = 2.0
     boto_retry_mode: Optional[str] = "adaptive"
     boto_retry_max_attempts: int = 10
     root_location: bool = False
@@ -79,8 +86,32 @@ class GlueCredentials(Credentials):
         self.database = None
         if self.statement_poll_interval < 1:
             raise DbtRuntimeError("statement_poll_interval must be greater than or equal to 1")
+        if self.statement_poll_backoff:
+            if self.statement_poll_max_interval < self.statement_poll_interval:
+                raise DbtRuntimeError(
+                    "statement_poll_max_interval must be greater than or equal to statement_poll_interval"
+                )
+            if self.statement_poll_backoff_factor <= 1:
+                raise DbtRuntimeError("statement_poll_backoff_factor must be greater than 1")
+        if not 0 <= self.statement_poll_jitter_ratio < 1:
+            raise DbtRuntimeError("statement_poll_jitter_ratio must be greater than or equal to 0 and less than 1")
         if self.boto_retry_max_attempts <= 0:
             raise DbtRuntimeError("boto_retry_max_attempts must be greater than 0")
+
+    def statement_poll_strategy(self):
+        """Returns a fresh polling strategy for a Glue statement."""
+        if self.statement_poll_backoff:
+            factor = self.statement_poll_backoff_factor
+            last_step = math.ceil(math.log(self.statement_poll_max_interval / self.statement_poll_interval, factor))
+            poller = wait.count().map(lambda n: min(self.statement_poll_max_interval, self.statement_poll_interval * factor ** min(n, last_step)))
+        else:
+            poller = wait.count().map(lambda n: self.statement_poll_interval)
+
+        if self.statement_poll_jitter_ratio:
+            ratio = self.statement_poll_jitter_ratio
+            poller = poller.map(lambda interval: interval * (1 + random.uniform(-ratio, ratio)))
+
+        return poller
 
     def _connection_keys(self):
         """ Keys to show when debugging """
@@ -117,6 +148,10 @@ class GlueCredentials(Credentials):
             'use_arrow',
             'enable_spark_seed_casting',
             'statement_poll_interval',
+            'statement_poll_jitter_ratio',
+            'statement_poll_backoff',
+            'statement_poll_max_interval',
+            'statement_poll_backoff_factor',
             'boto_retry_mode',
             'boto_retry_max_attempts',
             'skip_use_schema',
