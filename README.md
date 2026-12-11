@@ -251,6 +251,7 @@ The table below describes all the options.
 | statement_poll_interval	              | Interval in seconds between polls for statement completion. Must be >= 1. Default `1.0`.        |no|
 | boto_retry_mode	                      | The botocore retry mode used by the adapter's AWS clients and by the boto3 clients created inside the Glue session. One of `legacy`, `standard` or `adaptive`. Default `adaptive`, which adds client-side throttling and is the most resilient to `ThrottlingException`. |no|
 | boto_retry_max_attempts	              | The maximum number of attempts botocore makes per AWS API call. Must be greater than 0. Default `10`. Increase this if you still see `ThrottlingException` / `Rate exceeded` errors on Glue APIs. |no|
+| skip_use_schema	                      | Skip the `use <schema>` statement run at session init. Default `false`. Set to `true` when the profile-level `schema` is a placeholder (resolved per-model at runtime) and all model SQL is fully catalog-qualified — this avoids a `SCHEMA_NOT_FOUND` error on every session init. `schema` is still required (the placeholder value), it is just not applied via `use`. Only safe when no unqualified table references rely on the session's default database. |no|
 
 ## Configs
 
@@ -553,7 +554,7 @@ insert into table analytics.spark_incremental
 
 This strategy is most effective when specified alongside a `partition_by` clause in your model config. dbt will run an [atomic `insert overwrite` statement](https://spark.apache.org/docs/latest/sql-ref-syntax-dml-insert-overwrite-table.html) that dynamically replaces all partitions included in your query — **provided you have configured Spark's dynamic partition overwrite mode first** (see the warning below). Be sure to re-select _all_ of the relevant data for a partition when using this incremental strategy.
 
-> **⚠️ Required Spark config:** By default, Spark runs this `insert overwrite` statement in *static* partition overwrite mode, which deletes **every** partition not present in the current run's result — not just the ones you intend to update, and with no error raised. To get the dynamic, per-partition behavior described above, you must add the following to your profile's `conf`:
+> **Required Spark config:** By default, Spark runs this `insert overwrite` statement in *static* partition overwrite mode, which deletes **every** partition not present in the current run's result — not just the ones you intend to update, and with no error raised. To get the dynamic, per-partition behavior described above, you must add the following to your profile's `conf`:
 >
 > ```yaml
 > conf: "<your other conf settings> --conf spark.sql.sources.partitionOverwriteMode=dynamic"
