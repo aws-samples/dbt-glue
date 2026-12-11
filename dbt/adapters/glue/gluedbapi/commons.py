@@ -3,6 +3,7 @@ from dbt.adapters.events.logging import AdapterLogger
 
 logger = AdapterLogger("Glue")
 
+
 class GlueStatement:
     WAITING = "WAITING"
     RUNNING = "RUNNING"
