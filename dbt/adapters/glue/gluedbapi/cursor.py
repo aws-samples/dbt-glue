@@ -93,7 +93,7 @@ class GlueCursor:
             client=self.connection.client,
             session_id=self.connection.session_id,
             code=self.code,
-            poll_interval=self.connection.credentials.statement_poll_interval,
+            poll_strategy=self.connection.credentials.statement_poll_strategy(),
         )
 
         logger.debug("client : " + self.code)
