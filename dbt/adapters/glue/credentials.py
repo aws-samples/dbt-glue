@@ -7,6 +7,7 @@ from dbt.adapters.contracts.connection import Credentials
 from dbt_common.exceptions import DbtRuntimeError
 from waiter import wait
 
+
 @dataclass
 class GlueCredentials(Credentials):
     """Required connections for a Glue connection"""

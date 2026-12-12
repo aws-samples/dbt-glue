@@ -48,3 +48,18 @@ class TestGlueStatementPolling(unittest.TestCase):
 
         assert response["Statement"]["State"] == "ERROR"
         assert [c.args[0] for c in mock_sleep.call_args_list] == [3.0, 3.0]
+
+    @mock.patch("time.sleep")
+    def test_poll_strategy_takes_precedence_over_poll_interval(self, mock_sleep) -> None:
+        client = self._client(["RUNNING", "RUNNING", "AVAILABLE"])
+        statement = GlueStatement(
+            client=client,
+            session_id="s",
+            code="x",
+            poll_interval=3.0,
+            poll_strategy=GlueCredentials(statement_poll_interval=5.0).statement_poll_strategy(),
+        )
+
+        statement.execute()
+
+        assert [c.args[0] for c in mock_sleep.call_args_list] == [5.0, 5.0]
