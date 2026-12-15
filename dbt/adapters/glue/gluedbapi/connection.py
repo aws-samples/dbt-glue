@@ -240,7 +240,7 @@ class GlueConnection:
             client=self.client,
             session_id=self.session_id,
             code=self._render_sqlproxy(),
-            poll_interval=self.credentials.statement_poll_interval,
+            poll_strategy=self.credentials.statement_poll_strategy(),
         )
         try:
             logger.debug(f"Executing statement (SQLPROXY): {statement}")
@@ -265,7 +265,7 @@ class GlueConnection:
             client=self.client,
             session_id=self.session_id,
             code=f"spark.sql('use {self.credentials.schema}')",
-            poll_interval=self.credentials.statement_poll_interval,
+            poll_strategy=self.credentials.statement_poll_strategy(),
         )
         try:
             logger.debug(f"Executing statement (use database) : {statement}")

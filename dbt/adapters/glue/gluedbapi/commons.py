@@ -13,12 +13,12 @@ class GlueStatement:
     TIMEOUT = "TIMEOUT"
     ERROR = "ERROR"
 
-    def __init__(self, client, session_id, code, poll_interval=1.0):
+    def __init__(self, client, session_id, code, poll_interval=1.0, poll_strategy=None):
         self.client = client
         self.code = code
         self.session_id = session_id
         self._statement_id = None
-        self._poll_interval = poll_interval
+        self._poll_strategy = poll_strategy or wait(poll_interval)
 
     def _run_statement(self):
         if not self._statement_id:
@@ -37,7 +37,7 @@ class GlueStatement:
     def execute(self):
         logger.debug(f"RunStatement (session_id={self.session_id}, statement_id={self._statement_id})")
         self._run_statement()
-        for elapsed in wait(self._poll_interval):
+        for elapsed in self._poll_strategy:
             response = self._get_statement()
             logger.debug(f"GetStatement (session_id={self.session_id}, statement_id={self._statement_id}) response: {response}")
             state = response.get("Statement", {}).get("State", GlueStatement.WAITING)
