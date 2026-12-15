@@ -93,7 +93,7 @@ class GlueCursor:
             client=self.connection.client,
             session_id=self.connection.session_id,
             code=self.code,
-            poll_interval=self.connection.credentials.statement_poll_interval,
+            poll_strategy=self.connection.credentials.statement_poll_strategy(),
         )
 
         logger.debug("client : " + self.code)
@@ -101,7 +101,7 @@ class GlueCursor:
             response = self.statement.execute()
         except Exception as e:
             logger.exception(f"Error in GlueCursor (session_id={self.connection.session_id}) execute: {e}")
-            raise dbterrors.ExecutableError
+            raise DbtDatabaseError(msg=f"Error running statement: {e}") from e
 
         logger.debug(f"response: {response}")
         self.state = response.get("Statement", {}).get("State", GlueCursorState.WAITING)
